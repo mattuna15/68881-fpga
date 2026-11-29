@@ -2215,7 +2215,16 @@ begin
   -- FPCR mode control: bits 7-6 precision, 5-4 rounding mode.
   round_mode <= decode_round_mode(fpcr_reg(5 downto 4));
   round_prec <= decode_round_prec(fpcr_reg(7 downto 6));
-  op_sel_write_decoded <= decode_op_sel_word(d_in_i);
+  -- Peripheral OPSEL decode.  It is only consumed on a write with
+  -- addr = ADDR_OPSEL, and it feeds op_issue_pulse and the micro-cycle count in
+  -- the same clock.  With the datasheet map the port adapter is only active in
+  -- CIR mode, where ds_translate never produces ADDR_OPSEL, so d_in_i = d_in on
+  -- every write that uses this decode.  Reading the raw pins there keeps the
+  -- adapter's width/steering logic (bl_imm_n_reg -> bl_item) off the
+  -- OPSEL -> micro_remaining path.  The legacy map can reach ADDR_OPSEL with
+  -- the 8-bit adapter active (CIR address 0), so it keeps d_in_i.
+  op_sel_write_decoded <= decode_op_sel_word(d_in) when datasheet_cir_map_g
+                          else decode_op_sel_word(d_in_i);
   op_class_write_decoded <= op_class(op_sel_write_decoded);
   conditional_prog_op_write <= '1' when is_conditional_prog_op(op_sel_write_decoded) else '0';
   -- CIR: combinational decode of command word opcode bits [6:0] to fpu_op_t.

@@ -93,6 +93,15 @@ Implementation notes (Step 7):
 - Software changes are deferred to Step 8: nothing in `validation/` runs with the generic on yet.
 - The 68882 pending-instruction source path is not adapted for byte/word immediates; see
   `DEF-BUS-001`.
+- Timing: with the generic on, the wider adapter made `bl_imm_n_reg -> d_in_i -> OPSEL
+  decode -> micro_remaining_reg` the critical path (WNS +0.047 ns, Artix-7 200T, 50 MHz).
+  With the datasheet map the adapter is only active in CIR mode, where `ds_translate`
+  never produces `ADDR_OPSEL`, so the peripheral OPSEL decode now reads the raw `d_in`
+  pins.  This is equivalent on every write that uses it, and the build then closes at
+  WNS +0.326 ns, post-impl 58,935 LUTs (non-incremental, 2026-11-29).  The legacy map
+  keeps `d_in_i`, because its 8-bit adapter can be active at address 0.
+  `tb_mc68881_cir_datasheet_map` DS15 covers a peripheral FADD through OPSEL with the
+  generic on.
 
 ## Other datasheet deviations to fix in the same effort
 

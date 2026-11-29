@@ -58,6 +58,17 @@ architecture sim of tb_mc68881_cir_datasheet_map is
   constant LEG_RESPONSE : natural := 13;
   constant LEG_FPIAR    : natural := 24;
   constant LEG_STATUS   : natural := 10;
+  constant LEG_OPSEL    : natural := 0;
+  constant LEG_OPA_L    : natural := 1;
+  constant LEG_OPA_H    : natural := 2;
+  constant LEG_OPA_E    : natural := 3;
+  constant LEG_OPB_L    : natural := 4;
+  constant LEG_OPB_H    : natural := 5;
+  constant LEG_OPB_E    : natural := 6;
+  constant LEG_RES_L    : natural := 7;
+  constant LEG_RES_H    : natural := 8;
+  constant LEG_RES_E    : natural := 9;
+  constant LEG_CYCLE_TOTAL : natural := 22;
 
   -- Port widths.
   constant P32 : natural := 32;
@@ -160,6 +171,7 @@ begin
     -- Hold read cycles open for several clocks after DSACK and require d_out
     -- to stay stable (a slow host or wait states).
     variable slow_rd : boolean := false;
+    variable issue0  : natural;
 
     -- One bus beat; returns the sampled d_out on reads.
     procedure beat(code : std_logic_vector(4 downto 0); a0 : std_logic;
@@ -709,6 +721,47 @@ begin
     report "DS14: Register Select lanes on 32-bit port" severity note;
     beat("01010", '1', '1', false, x"00000000", rd);
     check("DS14 Register Select D31-D0 (16-bit CIR, low half driven high)", rd, x"0000FFFF");
+
+    -- ==============================================================
+    -- DS15: peripheral-mode operation launched through the legacy OPSEL
+    -- register with the generic on.  With the datasheet map the OPSEL
+    -- decode reads the raw data pins (the port adapter is inactive outside
+    -- CIR mode), so this proves FADD 3.0 + 2.0 still issues once, loads a
+    -- cycle count and produces 5.0.
+    -- ==============================================================
+    report "DS15: peripheral FADD via OPSEL (generic on)" severity note;
+    wr16(DS_RESPONSE, P32, x"00000000");               -- peripheral mode
+    wr32(LEG_OPA_L, P32, x"00000000");                 -- OPA = 3.0
+    wr32(LEG_OPA_H, P32, x"C0000000");
+    wr32(LEG_OPA_E, P32, x"00004000");
+    wr32(LEG_OPB_L, P32, x"00000000");                 -- OPB = 2.0
+    wr32(LEG_OPB_H, P32, x"80000000");
+    wr32(LEG_OPB_E, P32, x"00004000");
+    issue0 := spurious_cnt;
+    wait until rising_edge(clk);
+    mon_en <= true;
+    wr32(LEG_OPSEL, P32, x"00000001");                 -- legacy FADD
+    for poll in 0 to 400 loop
+      rd32(LEG_STATUS, P32, rd);
+      exit when rd(0) = '1';
+    end loop;
+    mon_en <= false;
+    wait for 0 ns;
+    check("DS15 STATUS valid after peripheral FADD", x"0000000" & "000" & rd(0), x"00000001");
+    check("DS15 OPSEL write issued exactly one operation",
+          std_logic_vector(to_unsigned(spurious_cnt - issue0, 32)), x"00000001");
+    rd32(LEG_CYCLE_TOTAL, P32, rd);
+    report "DS15 cycle total=" & integer'image(to_integer(unsigned(rd))) severity note;
+    assert unsigned(rd) /= 0
+      report "FAIL DS15 cycle total not loaded by peripheral FADD" severity failure;
+    rd32(LEG_RES_E, P32, rd);
+    check("DS15 FADD 3+2 sign", x"0000000" & "000" & rd(15), x"00000000");
+    check("DS15 FADD 3+2 exponent", x"0000" & '0' & rd(14 downto 0), x"00004001");
+    rd32(LEG_RES_H, P32, rd);
+    check("DS15 FADD 3+2 mantissa hi", rd, x"A0000000");
+    rd32(LEG_RES_L, P32, rd);
+    check("DS15 FADD 3+2 mantissa lo", rd, x"00000000");
+    wr32(LEG_RESPONSE, P32, x"00000001");              -- back to CIR mode
 
     report "TB SUCCESS: datasheet CIR map checks passed" severity note;
     std.env.stop;

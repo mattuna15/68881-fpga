@@ -14,7 +14,7 @@ u16 cir_poll_response(void)
 {
     for (int i = 0; i < CIR_TIMEOUT_POLLS; i++) {
         u32 resp = cir_rd(OFF_CIR_RESPONSE);
-        u16 r = (u16)(resp & 0xFFFFu);
+        u16 r = (u16)(resp >> CIR_W16_SHIFT);
         if (i < 5)
             xil_printf("  [poll %d] resp=0x%08lx r=0x%04x\r\n",
                        i, resp, (unsigned)r);
@@ -31,8 +31,7 @@ u16 cir_poll_response(void)
 int cir_wait_null(void)
 {
     for (int i = 0; i < CIR_TIMEOUT_POLLS; i++) {
-        u32 resp = cir_rd(OFF_CIR_RESPONSE);
-        u16 r = (u16)(resp & 0xFFFFu);
+        u16 r = cir_rd16(OFF_CIR_RESPONSE);
         if (r == CIR_NULL)
             return CIR_OK;
     }
@@ -49,14 +48,14 @@ int cir_cpgen_reg_to_reg(u8 src_reg, u8 dst_reg, u8 opcode)
     u16 cmd = CIR_CMD_REG(src_reg, dst_reg, opcode);
 
     /* Ensure CIR mode is active (may have been disabled by peripheral ops). */
-    cir_wr(OFF_CIR_RESPONSE, 1);
+    fpu_enter_cir_mode();
 
     /* Write Command before OpWord: the FSM leaves CIR_IDLE only when
      * both cir_command_written and cir_opword_written are set.  Writing
      * Command first ensures command_reg is latched before the OpWord
      * write completes the pair and lets the FSM advance. */
-    cir_wr(OFF_CIR_COMMAND, (u32)cmd);
-    cir_wr(OFF_CIR_OPWORD, CIR_OPWORD_CPGEN);
+    cir_wr16(OFF_CIR_COMMAND, cmd);
+    cir_wr16(OFF_CIR_OPWORD, CIR_OPWORD_CPGEN);
 
     return cir_wait_null();
 }
@@ -75,28 +74,33 @@ int cir_cpgen_mem_to_reg(u8 fmt, u8 dst_reg, u8 opcode,
     u16 cmd = CIR_CMD_MEM2REG(fmt, dst_reg, opcode);
 
     /* Ensure CIR mode is active (may have been disabled by peripheral ops). */
-    cir_wr(OFF_CIR_RESPONSE, 1);
+    fpu_enter_cir_mode();
 
     xil_printf("  [m2r] cmd=0x%04x resp_before=0x%04x\r\n",
                (unsigned)cmd,
-               (unsigned)(cir_rd(OFF_CIR_RESPONSE) & 0xFFFFu));
+               (unsigned)cir_rd16(OFF_CIR_RESPONSE));
 
-    cir_wr(OFF_CIR_COMMAND, (u32)cmd);
+    cir_wr16(OFF_CIR_COMMAND, cmd);
     xil_printf("  [m2r] after cmd: resp=0x%04x\r\n",
-               (unsigned)(cir_rd(OFF_CIR_RESPONSE) & 0xFFFFu));
+               (unsigned)cir_rd16(OFF_CIR_RESPONSE));
 
-    cir_wr(OFF_CIR_OPWORD, CIR_OPWORD_CPGEN);
+    cir_wr16(OFF_CIR_OPWORD, CIR_OPWORD_CPGEN);
+#if MC68881_DATASHEET_CIR_MAP
+    /* STATUS is not decoded in CIR mode with the datasheet map. */
+    xil_printf("  [m2r] after opw: resp=0x%04x\r\n",
+               (unsigned)cir_rd16(OFF_CIR_RESPONSE));
+#else
     xil_printf("  [m2r] after opw: resp=0x%04x status=0x%02x\r\n",
-               (unsigned)(cir_rd(OFF_CIR_RESPONSE) & 0xFFFFu),
+               (unsigned)cir_rd16(OFF_CIR_RESPONSE),
                (unsigned)(cir_rd(OFF_STATUS) & 0x7Fu));
+#endif
 
     /* Poll for XFER_TO_CP_* and validate response primitive */
     u16 resp = cir_poll_response();
     if (resp == CIR_BUSY)
         return CIR_TIMEOUT;
 
-    u16 expected_resp = (word_count == 1) ? CIR_XFER_TO_CP_4 :
-                        (word_count == 2) ? CIR_XFER_TO_CP_8 : CIR_XFER_TO_CP_12;
+    u16 expected_resp = (u16)(0x9600u | cir_xfer_len(fmt, word_count));
     if (resp != expected_resp) {
         xil_printf("  [m2r] unexpected resp: got 0x%04x, expected 0x%04x\r\n",
                    (unsigned)resp, (unsigned)expected_resp);
@@ -105,7 +109,7 @@ int cir_cpgen_mem_to_reg(u8 fmt, u8 dst_reg, u8 opcode,
 
     /* Write operand words to CIR_OPERAND */
     for (int i = 0; i < word_count; i++)
-        cir_wr(OFF_CIR_OPERAND, operand_words[i]);
+        cir_wr(OFF_CIR_OPERAND, cir_item_to_bus(fmt, i, operand_words[i]));
 
     return cir_wait_null();
 }
@@ -124,18 +128,17 @@ int cir_cpgen_reg_to_mem(u8 fmt, u8 src_reg,
     u16 cmd = CIR_CMD_REG2MEM(fmt, src_reg, FPOP_MOVE);
 
     /* Ensure CIR mode is active (may have been disabled by peripheral ops). */
-    cir_wr(OFF_CIR_RESPONSE, 1);
+    fpu_enter_cir_mode();
 
-    cir_wr(OFF_CIR_COMMAND, (u32)cmd);
-    cir_wr(OFF_CIR_OPWORD, CIR_OPWORD_CPGEN);
+    cir_wr16(OFF_CIR_COMMAND, cmd);
+    cir_wr16(OFF_CIR_OPWORD, CIR_OPWORD_CPGEN);
 
     /* Poll for XFER_FROM_CP_* and validate response primitive */
     u16 resp = cir_poll_response();
     if (resp == CIR_BUSY)
         return CIR_TIMEOUT;
 
-    u16 expected_resp = (word_count == 1) ? CIR_XFER_FROM_CP_4 :
-                        (word_count == 2) ? CIR_XFER_FROM_CP_8 : CIR_XFER_FROM_CP_12;
+    u16 expected_resp = (u16)(0xB200u | cir_xfer_len(fmt, word_count));
     if (resp != expected_resp) {
         xil_printf("  [r2m] unexpected resp: got 0x%04x, expected 0x%04x\r\n",
                    (unsigned)resp, (unsigned)expected_resp);
@@ -144,7 +147,7 @@ int cir_cpgen_reg_to_mem(u8 fmt, u8 src_reg,
 
     /* Read operand words from CIR_OPERAND */
     for (int i = 0; i < word_count; i++)
-        result_words[i] = cir_rd(OFF_CIR_OPERAND);
+        result_words[i] = cir_item_from_bus(fmt, i, cir_rd(OFF_CIR_OPERAND));
 
     return cir_wait_null();
 }

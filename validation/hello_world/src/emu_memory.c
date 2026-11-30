@@ -38,7 +38,13 @@
 /* $FFFA50: Condition    → OFF_CIR_CONDITION (0x1C)                     */
 /* ------------------------------------------------------------------ */
 
-/* MC68020 coprocessor interface register layout (standard from Motorola):
+/* The guest sees the datasheet CIR layout below.  The OFF_CIR_* offsets
+ * and cir_rd16/cir_wr16 placement come from cir_periph.h, so the bridge
+ * follows MC68881_DATASHEET_CIR_MAP.  Guest writes to Response/Control are
+ * mode writes (bit 0: 1 = CIR, 0 = peripheral) and go through
+ * fpu_set_cir_mode(), which works with either map.
+ *
+ * MC68020 coprocessor interface register layout (standard from Motorola):
  * Offset  Register         AXI CIR offset
  * $00     Response (R)     OFF_CIR_RESPONSE
  * $02     Control (W)      OFF_CIR_RESPONSE (mode)
@@ -57,17 +63,24 @@ static uint16_t fpu_cir_read(uint32_t offset)
     uint16_t val;
     switch (offset) {
     case 0x00:
-        val = (uint16_t)cir_rd(OFF_CIR_RESPONSE);
+#if MC68881_DATASHEET_CIR_MAP
+        /* Offset 0 is OPSEL in peripheral mode, and fline_init() leaves the
+         * FPU there; a guest probing for the FPU reads Response before any
+         * OpWord/Command write.  Enter CIR mode first (a no-op in CIR mode). */
+        fpu_enter_cir_mode();
+#endif
+        val = cir_rd16(OFF_CIR_RESPONSE);
         /* AN-947 Null CA=0 ($0900) when idle → return MC68882 ID ($0802).
          * FPU_HARD.PRG polls for $0802 to detect idle FPU. */
         if (val == 0x0900)
             return 0x0802;
         return val;
-    case 0x04: return (uint16_t)cir_rd(OFF_CIR_SAVE);
-    case 0x08: return (uint16_t)cir_rd(OFF_CIR_OPWORD);
-    case 0x0A: return (uint16_t)cir_rd(OFF_CIR_COMMAND);
-    case 0x0E: return (uint16_t)cir_rd(OFF_CIR_CONDITION);
-    case 0x10: return (uint16_t)cir_rd(OFF_CIR_OPERAND);
+    case 0x04: return cir_rd16(OFF_CIR_SAVE);
+    case 0x08: return cir_rd16(OFF_CIR_OPWORD);
+    case 0x0A: return cir_rd16(OFF_CIR_COMMAND);
+    case 0x0E: return cir_rd16(OFF_CIR_CONDITION);
+    /* Word read of the Operand CIR: a word item sits where a 16-bit CIR does. */
+    case 0x10: return (uint16_t)(cir_rd(OFF_CIR_OPERAND) >> CIR_W16_SHIFT);
     case 0x14: return (uint16_t)cir_rd(OFF_CIR_INSTADDR);
     case 0x16: return (uint16_t)cir_rd(OFF_CIR_OPADDR);
     default:
@@ -83,24 +96,25 @@ static void fpu_cir_write(uint32_t offset, uint16_t value)
     switch (offset) {
     case 0x00: /* Control/mode */
     case 0x02:
-        cir_wr(OFF_CIR_RESPONSE, value);
+        fpu_set_cir_mode(value & 1);
         break;
-    case 0x06: cir_wr(OFF_CIR_RESTORE, value); break;
+    case 0x06: cir_wr16(OFF_CIR_RESTORE, value); break;
     case 0x08: /* OpWord — starts CIR dialog */
-        cir_wr(OFF_CIR_RESPONSE, 1);  /* ensure CIR mode */
-        cir_wr(OFF_CIR_OPWORD, value);
+        fpu_enter_cir_mode();
+        cir_wr16(OFF_CIR_OPWORD, value);
         break;
     case 0x0A: /* Command — the VHDL CIR FSM supports command-only trigger
                * (SFP004 compat): if only command_written is set and
                * cir_instr_type = cpGEN, it transitions IDLE→DECODE.
                * Must ensure CIR mode since fline_init() sets peripheral. */
-        cir_wr(OFF_CIR_RESPONSE, 1);  /* ensure CIR mode */
-        cir_wr(OFF_CIR_COMMAND, value);
+        fpu_enter_cir_mode();
+        cir_wr16(OFF_CIR_COMMAND, value);
         break;
-    case 0x0E: cir_wr(OFF_CIR_CONDITION, value); break;
-    case 0x10: /* Operand (16-bit write — only lower half, upper is 0) */
-        cir_wr(OFF_CIR_RESPONSE, 1);
-        cir_wr(OFF_CIR_OPERAND, value);
+    case 0x0E: cir_wr16(OFF_CIR_CONDITION, value); break;
+    case 0x10: /* Operand, 16-bit write: placed like a word item
+               * (low half with the legacy map, D31-D16 with the datasheet map) */
+        fpu_enter_cir_mode();
+        cir_wr(OFF_CIR_OPERAND, (uint32_t)value << CIR_W16_SHIFT);
         break;
     case 0x14: cir_wr(OFF_CIR_INSTADDR, value); break;
     case 0x16: cir_wr(OFF_CIR_OPADDR, value); break;
@@ -130,7 +144,7 @@ static uint32_t fpu_cir_read32(uint32_t offset)
 static void fpu_cir_write32(uint32_t offset, uint32_t value)
 {
     if (offset == 0x10) {
-        /* Single 32-bit AXI write — do NOT write OFF_CIR_RESPONSE first.
+        /* Single 32-bit AXI write — do NOT call fpu_enter_cir_mode() first.
          * The extra bus_write to addr 13 can disturb the CIR_XFER_SRC FSM
          * edge-detection between the poll read and the operand write.
          * CIR mode is already active at this point. */

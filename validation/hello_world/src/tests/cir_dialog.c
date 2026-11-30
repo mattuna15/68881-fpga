@@ -362,10 +362,12 @@ int cir_dialog_run(void)
         return 1;
     }
 
-    /* Debug: read CIR state before first dialog */
+    /* Debug: read CIR state before first dialog.  fpu_probe() left the FPU
+     * in peripheral mode, where code 13 reads the Response and STATUS is
+     * decoded with either CIR map. */
     {
-        u32 resp_before = cir_rd(OFF_CIR_RESPONSE);
-        u32 status = cir_rd(OFF_STATUS);
+        u32 resp_before = fpu_rd(OFF_CIR_MODE);
+        u32 status = fpu_rd(OFF_STATUS);
         xil_printf("  [init] resp=0x%08lx status=0x%02lx\r\n",
                    resp_before, status & 0x7Fu);
     }

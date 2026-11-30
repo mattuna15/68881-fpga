@@ -79,6 +79,17 @@ architecture sim of tb_mc68881_wrapper_datasheet is
   -- Legacy peripheral-mode offsets.
   constant OFF_LEG_FPCR     : natural := 11 * 4;
   constant OFF_LEG_RESPONSE : natural := 13 * 4;
+  constant OFF_LEG_OPSEL    : natural := 0  * 4;
+  constant OFF_LEG_OPA_L    : natural := 1  * 4;
+  constant OFF_LEG_OPA_H    : natural := 2  * 4;
+  constant OFF_LEG_OPA_E    : natural := 3  * 4;
+  constant OFF_LEG_OPB_L    : natural := 4  * 4;
+  constant OFF_LEG_OPB_H    : natural := 5  * 4;
+  constant OFF_LEG_OPB_E    : natural := 6  * 4;
+  constant OFF_LEG_RES_L    : natural := 7  * 4;
+  constant OFF_LEG_RES_H    : natural := 8  * 4;
+  constant OFF_LEG_RES_E    : natural := 9  * 4;
+  constant OFF_LEG_STATUS   : natural := 10 * 4;
 
   constant OPC_FMOVE : std_logic_vector(6 downto 0) := "0000000";
   constant OPC_FADD  : std_logic_vector(6 downto 0) := "0100010";
@@ -271,10 +282,13 @@ begin
     -- One cpGEN dialog: OpWord, Command, then service Response primitives.
     -- 16-bit CIRs sit on D31-D16 of the 32-bit port (MC68881UM 10.1.1).
     -- src is the single-precision source (if requested); returns the first
-    -- destination word (if any).
+    -- destination word (if any).  enter_cir repeats the software driver's
+    -- fpu_enter_cir_mode() (write 1 to $34) before each Operand write, as the
+    -- hello_world guest bridge does for 16-bit Operand writes.
     procedure dialog(b : natural; cmd : std_logic_vector(31 downto 0);
                      src : std_logic_vector(31 downto 0);
-                     variable dst : out std_logic_vector(31 downto 0)) is
+                     variable dst : out std_logic_vector(31 downto 0);
+                     enter_cir : boolean := false) is
       variable r    : std_logic_vector(31 downto 0);
       variable len  : natural;
       variable done : boolean := false;
@@ -291,6 +305,9 @@ begin
           exit;
         elsif r(15 downto 8) = x"96" then
           for i in 1 to len loop
+            if enter_cir then
+              bwr(b, OFF_LEG_RESPONSE, x"00000001");
+            end if;
             if i = 1 then bwr(b, OFF_OPERAND, src); else bwr(b, OFF_OPERAND, x"00000000"); end if;
           end loop;
         elsif r(15 downto 8) = x"B2" then
@@ -348,6 +365,65 @@ begin
       check(N & " W5 back in CIR mode (Response idle)", x"0000" & q(31 downto 16), x"0000" & CIR_PRIM_NULL);
       dialog(b, cmd_reg_to_mem(CIR_SRC_SINGLE, 1), x"00000000", q);
       check(N & " W5 FP1 preserved across mode switches", q, x"40A00000");
+
+      -- W6: the mode-switch sequences of the validation/ software drivers
+      -- (fpu_periph.h, MC68881_DATASHEET_CIR_MAP = 1) from either mode.
+      --   fpu_enter_cir_mode():    write 1 to $34
+      --   fpu_enter_periph_mode(): write 1 to $34, then 0 to $00
+      report "=== " & N & " W6: software driver mode switches ===" severity note;
+      bwr(b, OFF_LEG_RESPONSE, x"00000001");       -- enter CIR from CIR mode
+      brd(b, OFF_RESPONSE, q);
+      check(N & " W6 enter_cir from CIR mode keeps CIR mode", x"0000" & q(31 downto 16), x"0000" & CIR_PRIM_NULL);
+      bwr(b, OFF_LEG_RESPONSE, x"00000001");       -- enter peripheral from CIR mode
+      bwr(b, OFF_RESPONSE, x"00000000");
+      bwr(b, OFF_LEG_FPCR, x"00000030");
+      brd(b, OFF_LEG_FPCR, q);
+      check(N & " W6 enter_periph from CIR mode (FPCR writable)", q, x"00000030");
+      bwr(b, OFF_LEG_RESPONSE, x"00000001");       -- enter peripheral from peripheral mode
+      bwr(b, OFF_RESPONSE, x"00000000");
+      brd(b, OFF_LEG_FPCR, q);
+      check(N & " W6 enter_periph from peripheral mode (still peripheral)", q, x"00000030");
+      bwr(b, OFF_LEG_FPCR, x"00000000");
+
+      -- fpu_exec(): FADD 3.0 + 2.0 through OPA/OPB/OPSEL(core_v1 FADD).
+      bwr(b, OFF_LEG_OPA_L, x"00000000");
+      bwr(b, OFF_LEG_OPA_H, x"C0000000");
+      bwr(b, OFF_LEG_OPA_E, x"00004000");
+      bwr(b, OFF_LEG_OPB_L, x"00000000");
+      bwr(b, OFF_LEG_OPB_H, x"80000000");
+      bwr(b, OFF_LEG_OPB_E, x"00004000");
+      bwr(b, OFF_LEG_OPSEL, x"01000022");
+      for poll in 0 to 400 loop
+        brd(b, OFF_LEG_STATUS, q);
+        exit when q(0) = '1';
+      end loop;
+      check(N & " W6 peripheral FADD STATUS valid", x"0000000" & "000" & q(0), x"00000001");
+      brd(b, OFF_LEG_RES_E, q);
+      check(N & " W6 peripheral FADD sign", x"0000000" & "000" & q(15), x"00000000");
+      check(N & " W6 peripheral FADD exponent", x"0000" & '0' & q(14 downto 0), x"00004001");
+      brd(b, OFF_LEG_RES_H, q);
+      check(N & " W6 peripheral FADD mantissa hi", q, x"A0000000");
+      brd(b, OFF_LEG_RES_L, q);
+      check(N & " W6 peripheral FADD mantissa lo", q, x"00000000");
+
+      -- fpu_enter_cir_mode() from peripheral mode, then a dialog that
+      -- repeats it before the Operand write.
+      bwr(b, OFF_LEG_RESPONSE, x"00000001");
+      dialog(b, cmd_mem_to_reg(CIR_SRC_SINGLE, 2, OPC_FMOVE), x"40E00000", q, true);
+      dialog(b, cmd_reg_to_mem(CIR_SRC_SINGLE, 2), x"00000000", q);
+      check(N & " W6 FMOVE.S #7.0 with enter_cir before Operand write", q, x"40E00000");
+
+      -- fpu_write_fpcr()/fpu_read_fpcr() while the FPU was left in CIR mode
+      -- (as after a guest CIR access): the driver sequence must reach FPCR.
+      bwr(b, OFF_LEG_RESPONSE, x"00000001");       -- fpu_write_fpcr(0x10):
+      bwr(b, OFF_RESPONSE, x"00000000");           --   fpu_enter_periph_mode()
+      bwr(b, OFF_LEG_FPCR, x"00000010");
+      bwr(b, OFF_LEG_RESPONSE, x"00000001");       -- fpu_read_fpcr()
+      bwr(b, OFF_RESPONSE, x"00000000");
+      brd(b, OFF_LEG_FPCR, q);
+      check(N & " W6 fpu_write_fpcr from CIR mode reaches FPCR", q, x"00000010");
+      bwr(b, OFF_LEG_FPCR, x"00000000");
+      bwr(b, OFF_LEG_RESPONSE, x"00000001");       -- leave the core in CIR mode
     end procedure;
 
   begin

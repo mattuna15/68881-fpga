@@ -304,7 +304,7 @@ to the OPA/OPB registers, triggers execution via OPSEL, and reads results from
 RES. No CIR involvement:
 
 ```c
-fpu_wr(OFF_CIR_MODE, 0);              // ensure peripheral mode
+fpu_enter_periph_mode();              // ensure peripheral mode
 fpu_load_opa(a);                       // write FP80 operand A
 fpu_load_opb(b);                       // write FP80 operand B
 fpu_wr(OFF_OPSEL, OPSEL(FPOP_ADD));   // trigger FADD
@@ -318,9 +318,9 @@ transfer primitives, the host feeds operand words through the CIR Operand
 register, and the FPU stores results in its internal FP register file (FP0-FP7):
 
 ```c
-cir_wr(OFF_CIR_RESPONSE, 1);           // ensure CIR mode
-cir_wr(OFF_CIR_COMMAND, cmd);          // operation + format + register
-cir_wr(OFF_CIR_OPWORD,  CIR_OPWORD_CPGEN);  // triggers FSM
+fpu_enter_cir_mode();                  // ensure CIR mode
+cir_wr16(OFF_CIR_COMMAND, cmd);        // operation + format + register
+cir_wr16(OFF_CIR_OPWORD,  CIR_OPWORD_CPGEN);  // triggers FSM
 resp = cir_poll_response();            // → 0x9604 (AN-947: transfer CPU→FPU, 4 bytes)
 cir_wr(OFF_CIR_OPERAND, 42);          // write source operand
 cir_wait_null();                       // dialog complete; result in FP register
@@ -328,8 +328,10 @@ cir_wait_null();                       // dialog complete; result in FP register
 
 The two modes share a 5-bit address space with overlapping registers (addresses
 1, 4, 5, 7, 8, 14). A mode flag at address 13 gates the decode: CIR mode is
-default on reset. See the [validation README](validation/hello_world/src/README.md)
-for the full address map, protocol details, and code examples.
+default on reset. Build the drivers with `-DMC68881_DATASHEET_CIR_MAP=1` when the
+FPGA is built with `datasheet_cir_map_g = true` (MC68881UM Table 9-1 CIR map).
+See the [validation README](validation/hello_world/src/README.md) for both address
+maps, protocol details, and code examples.
 
 19/19 tests pass: 7 peripheral smoke + 7 CIR dialog + 5 Musashi integration.
 

@@ -1012,15 +1012,15 @@ static void handle_fsave(unsigned int opword, unsigned int pc)
     int ea_reg  = EA_REG(opword);
 
     /* --- CIR cpSAVE dialog --- */
-    fpu_wr(OFF_CIR_MODE, 1);
+    fpu_enter_cir_mode();
 
     /* Write cpSAVE opword to start the dialog */
-    cir_wr(OFF_CIR_OPWORD, CIR_OPWORD_CPSAVE);
+    cir_wr16(OFF_CIR_OPWORD, CIR_OPWORD_CPSAVE);
 
     /* Read format word from Save CIR register.
      * FPGA transitions CIR_SAVE_WAIT → CIR_SAVE_FORMAT in one clock;
      * by the time our AXI read completes the format word is ready. */
-    u16 format_word = (u16)cir_rd(OFF_CIR_SAVE);
+    u16 format_word = cir_rd16(OFF_CIR_SAVE);
 
     /* Read data words from Operand CIR.
      * Lower byte of format word = frame data size in bytes. */
@@ -1034,7 +1034,7 @@ static void handle_fsave(unsigned int opword, unsigned int pc)
     {
         int i;
         for (i = 0; i < 100; i++) {
-            if (cir_rd(OFF_CIR_RESPONSE) != CIR_BUSY)
+            if (cir_rd16(OFF_CIR_RESPONSE) != CIR_BUSY)
                 break;
         }
         if (i == 100)
@@ -1042,7 +1042,7 @@ static void handle_fsave(unsigned int opword, unsigned int pc)
     }
 
     /* Switch back to peripheral mode */
-    fpu_wr(OFF_CIR_MODE, 0);
+    fpu_enter_periph_mode();
 
     /* --- Write frame to 68K memory --- */
     int total_frame_size = 4 + n_words * 4;  /* format longword + data */
@@ -1101,13 +1101,13 @@ static void handle_frestore(unsigned int opword, unsigned int pc)
     }
 
     /* --- CIR cpRESTORE dialog --- */
-    fpu_wr(OFF_CIR_MODE, 1);
+    fpu_enter_cir_mode();
 
     /* Write cpRESTORE opword */
-    cir_wr(OFF_CIR_OPWORD, CIR_OPWORD_CPRESTORE);
+    cir_wr16(OFF_CIR_OPWORD, CIR_OPWORD_CPRESTORE);
 
     /* Write format word to Restore CIR register */
-    cir_wr(OFF_CIR_RESTORE, (u32)format_word);
+    cir_wr16(OFF_CIR_RESTORE, format_word);
 
     /* Write data words to Operand CIR (skip for null frame) */
     for (int i = 0; i < n_words; i++)
@@ -1117,7 +1117,7 @@ static void handle_frestore(unsigned int opword, unsigned int pc)
     {
         int i;
         for (i = 0; i < 100; i++) {
-            if (cir_rd(OFF_CIR_RESPONSE) != CIR_BUSY)
+            if (cir_rd16(OFF_CIR_RESPONSE) != CIR_BUSY)
                 break;
         }
         if (i == 100)
@@ -1125,7 +1125,7 @@ static void handle_frestore(unsigned int opword, unsigned int pc)
     }
 
     /* Switch back to peripheral mode */
-    fpu_wr(OFF_CIR_MODE, 0);
+    fpu_enter_periph_mode();
 
     m68k_set_reg(M68K_REG_PC, pc);
 }
@@ -1227,8 +1227,8 @@ int fline_init(void)
     }
     /* Disable CIR mode — use peripheral register interface (OPSEL/OPA/OPB).
      * CIR is enabled by default on the FPU. The mode register is write-only
-     * (reading ADDR_CIR_RESPONSE returns the dialog response, not the mode). */
-    fpu_wr(OFF_CIR_MODE, 0);
+     * (reading the Response CIR returns the dialog response, not the mode). */
+    fpu_enter_periph_mode();
     fpu_write_fpcr(0);
     return FPU_OK;
 }

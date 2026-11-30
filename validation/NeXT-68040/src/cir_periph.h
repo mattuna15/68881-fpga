@@ -10,8 +10,27 @@
 #include "fpu_periph.h"          /* MC68881_BASE, fpu_wr/rd, fp80_t */
 
 /* ------------------------------------------------------------------ */
-/* CIR register offsets (5-bit addr * 4 = AXI byte offset)             */
+/* CIR register offsets (5-bit code * 4 = AXI byte offset)             */
+/* MC68881_DATASHEET_CIR_MAP (fpu_periph.h) selects the map.           */
+/* Enter CIR mode with fpu_enter_cir_mode(), never by writing          */
+/* OFF_CIR_RESPONSE: with the datasheet map that offset is OPSEL in    */
+/* peripheral mode.                                                    */
 /* ------------------------------------------------------------------ */
+#if MC68881_DATASHEET_CIR_MAP
+/* MC68881UM Table 9-1 codes. */
+#define OFF_CIR_RESPONSE    (0  * 4)   /* 0x00 — Response (R); write 0 leaves CIR mode */
+#define OFF_CIR_CONTROL     (1  * 4)   /* 0x04 — Control (W) */
+#define OFF_CIR_SAVE        (2  * 4)   /* 0x08 — Save (R): format word during cpSAVE */
+#define OFF_CIR_RESTORE     (3  * 4)   /* 0x0C — Restore (W): format word for cpRESTORE */
+#define OFF_CIR_OPWORD      (4  * 4)   /* 0x10 — Operation Word */
+#define OFF_CIR_COMMAND     (5  * 4)   /* 0x14 — Command */
+#define OFF_CIR_CONDITION   (7  * 4)   /* 0x1C — Condition */
+#define OFF_CIR_OPERAND     (8  * 4)   /* 0x20 — Operand (32-bit) */
+#define OFF_CIR_REGSELECT   (10 * 4)   /* 0x28 — Register Select (R) */
+#define OFF_CIR_INSTADDR    (12 * 4)   /* 0x30 — Instruction Address (W) */
+#define OFF_CIR_OPADDR      (14 * 4)   /* 0x38 — Operand Address */
+#else
+/* Legacy map. */
 #define OFF_CIR_OPWORD      (4  * 4)   /* 0x10 — overlaps OPB_L */
 #define OFF_CIR_COMMAND     (5  * 4)   /* 0x14 — overlaps OPB_H */
 #define OFF_CIR_CONDITION   (7  * 4)   /* 0x1C — overlaps RES_L */
@@ -21,6 +40,7 @@
 #define OFF_CIR_OPADDR      (14 * 4)   /* 0x38 — overlaps FPSR */
 #define OFF_CIR_RESPONSE    (13 * 4)   /* 0x34 — CIR response (read) / mode control (write) */
 #define OFF_CIR_RESTORE     (28 * 4)   /* 0x70 — write format word for cpRESTORE */
+#endif
 
 /* ------------------------------------------------------------------ */
 /* CIR response primitives                                             */
@@ -38,6 +58,9 @@
 
 /* ------------------------------------------------------------------ */
 /* Status register bits (supplement to fpu_periph.h)                   */
+/* STATUS is a peripheral-mode register.  The legacy map also decodes  */
+/* it in CIR mode; the datasheet map does not (code 10 is Register     */
+/* Select there), so poll the Response CIR instead.                    */
 /* ------------------------------------------------------------------ */
 #define STATUS_CIR_PENDING   0x10u     /* bit 4: cir_response_pending */
 
@@ -88,6 +111,61 @@ static inline void cir_wr(u32 off, u32 v) { Xil_Out32(MC68881_BASE + off, v); }
 static inline u32  cir_rd(u32 off)        { return Xil_In32(MC68881_BASE + off); }
 
 /* ------------------------------------------------------------------ */
+/* Data placement on the 32-bit port                                    */
+/* The datasheet map follows MC68881UM 10.1: 16-bit CIRs and word       */
+/* items on D31-D16, byte items on D31-D24, extended-format word 0     */
+/* with sign+exponent in bits 31-16.  The legacy map low-aligns them.  */
+/* ------------------------------------------------------------------ */
+#if MC68881_DATASHEET_CIR_MAP
+#define CIR_W16_SHIFT   16
+#define CIR_BYTE_SHIFT  24
+#else
+#define CIR_W16_SHIFT   0
+#define CIR_BYTE_SHIFT  0
+#endif
+
+/* 16-bit CIRs: Response, Control, Save, Restore, Operation Word,
+ * Command, Condition, Register Select. */
+static inline void cir_wr16(u32 off, u16 v) { cir_wr(off, (u32)v << CIR_W16_SHIFT); }
+static inline u16  cir_rd16(u32 off)        { return (u16)(cir_rd(off) >> CIR_W16_SHIFT); }
+
+/* Operand-CIR item <-> driver layout.  The dialog API below keeps one
+ * layout for both maps: byte/word values right-aligned, and extended
+ * word 0 with sign+exponent in bits 15-0 (like fp80_t.e).  These convert
+ * one 32-bit Operand transfer (word index i of a fmt transfer). */
+static inline u32 cir_item_to_bus(u8 fmt, int i, u32 v)
+{
+    if (fmt == CIR_FMT_BYTE)
+        return (v & 0xFFu) << CIR_BYTE_SHIFT;
+    if (fmt == CIR_FMT_WORD || (fmt == CIR_FMT_EXTENDED && i == 0))
+        return (v & 0xFFFFu) << CIR_W16_SHIFT;
+    return v;
+}
+
+static inline u32 cir_item_from_bus(u8 fmt, int i, u32 v)
+{
+    if (fmt == CIR_FMT_BYTE)
+        return (v >> CIR_BYTE_SHIFT) & 0xFFu;
+    if (fmt == CIR_FMT_WORD || (fmt == CIR_FMT_EXTENDED && i == 0))
+        return (v >> CIR_W16_SHIFT) & 0xFFFFu;
+    return v;
+}
+
+/* Byte count in an evaluate-and-transfer primitive for fmt.  The
+ * datasheet map reports 1/2 bytes for byte/word; the legacy map counts
+ * 32-bit words. */
+static inline u16 cir_xfer_len(u8 fmt, int word_count)
+{
+#if MC68881_DATASHEET_CIR_MAP
+    if (fmt == CIR_FMT_BYTE) return 1;
+    if (fmt == CIR_FMT_WORD) return 2;
+#else
+    (void)fmt;
+#endif
+    return (u16)(word_count * 4);
+}
+
+/* ------------------------------------------------------------------ */
 /* Timeout (polls)                                                     */
 /* ------------------------------------------------------------------ */
 #define CIR_TIMEOUT_POLLS   200000
@@ -111,11 +189,12 @@ int cir_wait_null(void);
 /* Full reg-to-reg dialog: FADD FPsrc, FPdst etc. */
 int cir_cpgen_reg_to_reg(u8 src_reg, u8 dst_reg, u8 opcode);
 
-/* Full mem-to-reg dialog with operand transfer. */
+/* Full mem-to-reg dialog with operand transfer.  operand_words use the
+ * driver layout (see cir_item_to_bus). */
 int cir_cpgen_mem_to_reg(u8 fmt, u8 dst_reg, u8 opcode,
                          const u32 *operand_words, int word_count);
 
-/* Full reg-to-mem readback. */
+/* Full reg-to-mem readback (result_words in the driver layout). */
 int cir_cpgen_reg_to_mem(u8 fmt, u8 src_reg,
                          u32 *result_words, int word_count);
 

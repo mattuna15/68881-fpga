@@ -18,6 +18,17 @@
 #endif
 
 /* ------------------------------------------------------------------ */
+/* CIR register map.  Must match the FPGA build's datasheet_cir_map_g: */
+/*   0 = legacy CIR map (datasheet_cir_map_g = false)                  */
+/*   1 = MC68881UM Table 9-1 map (datasheet_cir_map_g = true)          */
+/* Peripheral mode (OPSEL/OPA/OPB/...) uses the same map in both.      */
+/* Build with -DMC68881_DATASHEET_CIR_MAP=1 for a datasheet bitstream. */
+/* ------------------------------------------------------------------ */
+#ifndef MC68881_DATASHEET_CIR_MAP
+#define MC68881_DATASHEET_CIR_MAP 0
+#endif
+
+/* ------------------------------------------------------------------ */
 /* Register offsets (register index * 4)                               */
 /* ------------------------------------------------------------------ */
 #define OFF_OPSEL    (0  * 4)
@@ -35,7 +46,9 @@
 #define OFF_FPSR     (14 * 4)
 #define OFF_MOVE_CFG (23 * 4)
 #define OFF_FPIAR    (24 * 4)
-#define OFF_CIR_MODE (13 * 4)   /* Write 0 for peripheral, 1 for CIR (same reg as OFF_CIR_RESPONSE in cir_periph.h) */
+#define OFF_CIR_MODE (13 * 4)   /* Mode register in peripheral mode: write 1 to enter CIR mode.
+                                  * Use fpu_enter_cir_mode()/fpu_enter_periph_mode(), which also
+                                  * work from CIR mode with either map. */
 
 /* Status register bits */
 #define STATUS_VALID  0x01u
@@ -133,6 +146,37 @@ typedef struct {
 /* Low-level register access */
 static inline void fpu_wr(u32 off, u32 v) { Xil_Out32(MC68881_BASE + off, v); }
 static inline u32  fpu_rd(u32 off)        { return Xil_In32(MC68881_BASE + off); }
+
+/* CIR/peripheral mode switching.  The FPU resets into CIR mode.
+ *
+ * Enter CIR mode: write 1 to code 13.  From peripheral mode this is the
+ * mode register in both maps.  From CIR mode it is the legacy Response CIR
+ * (a write of 1 keeps CIR mode) or, with the datasheet map, the odd half of
+ * Instruction Address, which a 32-bit port does not decode (ignored).
+ *
+ * Enter peripheral mode: the legacy map leaves CIR mode on a write of 0 to
+ * code 13 from either mode.  The datasheet map leaves CIR mode on a write
+ * of 0 to the Response CIR (code 0), but code 0 is OPSEL in peripheral
+ * mode, so enter CIR mode first to make the second write unambiguous. */
+static inline void fpu_enter_cir_mode(void) { fpu_wr(OFF_CIR_MODE, 1); }
+
+static inline void fpu_enter_periph_mode(void)
+{
+#if MC68881_DATASHEET_CIR_MAP
+    fpu_wr(OFF_CIR_MODE, 1);    /* now in CIR mode, whatever the start */
+    fpu_wr(0 * 4, 0);           /* Response CIR write, D16 = 0: leave CIR */
+#else
+    fpu_wr(OFF_CIR_MODE, 0);
+#endif
+}
+
+static inline void fpu_set_cir_mode(int on)
+{
+    if (on)
+        fpu_enter_cir_mode();
+    else
+        fpu_enter_periph_mode();
+}
 
 /* Check bus connectivity (returns 0 if FPU responds) */
 int  fpu_probe(void);

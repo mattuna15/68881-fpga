@@ -8,7 +8,10 @@
  * Command word bits[6:0] use MC68881 native opcode encoding.
  * Response primitives use AN-947 format (same as real MC68881 hardware).
  *
- * Register map (5-bit address * 4 = AXI byte offset):
+ * The guest uses the MC68020 CIR layout at $FFFA40 below.  The hello_world
+ * bridge (emu_memory.c) maps it onto the FPGA's CIR map, legacy or
+ * datasheet (MC68881_DATASHEET_CIR_MAP), so this program is the same for
+ * both.  Legacy FPGA map, for reference (5-bit address * 4 = AXI offset):
  *   addr  4 (0x10): CIR OpWord     (overlaps OPB_L in peripheral mode)
  *   addr  5 (0x14): CIR Command    (overlaps OPB_H)
  *   addr  7 (0x1C): CIR Condition  (overlaps RES_L)

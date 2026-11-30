@@ -596,11 +596,16 @@ requests hardcode `wIndex=0`.
   Covered by `tb_mc68881_cir_datasheet_map` (DS12-DS14) for 8-, 16- and 32-bit ports, and
   by `tb_mc68881_wrapper_datasheet`.
   - A read of Operand (code 8) outside a transfer returns the legacy `result_hi_reg`, not a
-    defined value.  Exit: plan Step 8, when the legacy decode is removed.
+    defined value.  The generic is now kept (2026-11-29), so the legacy decode is not
+    removed.  Exit: gate the code-8 read to the transfer states when the generic is on.
   - Register Select (code 10) always reads 0, because `cir_regselect_word` is never
     assigned.  FMOVEM with a dynamic list cannot read it.  Exit: FMOVEM Register Select
     support (not in the remap plan).
-- Open with the generic off (the default), and open until plan Steps 6-8 flip the default (see
+- Software (plan Step 8a, 2026-11-29): the `validation/` drivers support both maps through
+  `MC68881_DATASHEET_CIR_MAP` (default 0), with mode-switch helpers that work from either
+  mode.  Covered in RTL simulation by `tb_mc68881_wrapper_datasheet` W6, and by syntax builds
+  of both settings.  Not yet run on hardware.
+- Open with the generic off (the default), and open until plan Step 8b flips the default (see
   `docs/plans/2026-11-19-true-cir-register-remap.md`):
   - Response/Save sit at legacy codes 13/12, which alias the upper half of Instruction
     Address, so 8-bit host writes of Instruction Address (12/13) are not supported.

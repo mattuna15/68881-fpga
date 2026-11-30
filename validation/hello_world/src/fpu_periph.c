@@ -13,7 +13,7 @@ int fpu_probe(void)
 {
     /* Switch from default CIR mode to peripheral mode so that OPB/OPA
      * writes hit the operand registers instead of the CIR decode. */
-    fpu_wr(OFF_CIR_MODE, 0);
+    fpu_enter_periph_mode();
 
     u32 status = fpu_rd(OFF_STATUS);
     if (status == 0xFFFFFFFFu)
@@ -63,7 +63,7 @@ int fpu_wait_done(void)
 /* ------------------------------------------------------------------ */
 int fpu_exec(u8 opcode, fp80_t a, fp80_t b, fp80_t *result)
 {
-    fpu_wr(OFF_CIR_MODE, 0);   /* Ensure peripheral mode (OPA/OPB overlap CIR) */
+    fpu_enter_periph_mode();   /* OPA/OPB overlap CIR codes */
     fpu_load_opa(a);
     fpu_load_opb(b);
     fpu_wr(OFF_OPSEL, OPSEL(opcode));
@@ -82,7 +82,7 @@ int fpu_exec(u8 opcode, fp80_t a, fp80_t b, fp80_t *result)
 /* ------------------------------------------------------------------ */
 int fpu_exec_unary(u8 opcode, fp80_t a, fp80_t *result)
 {
-    fpu_wr(OFF_CIR_MODE, 0);   /* Ensure peripheral mode (OPA overlaps CIR) */
+    fpu_enter_periph_mode();   /* OPA overlaps CIR codes */
     fpu_load_opa(a);
     fpu_wr(OFF_OPSEL, OPSEL(opcode));
 
@@ -100,7 +100,7 @@ int fpu_exec_unary(u8 opcode, fp80_t a, fp80_t *result)
 /* ------------------------------------------------------------------ */
 int fpu_movecr(u8 rom_offset, fp80_t *result)
 {
-    fpu_wr(OFF_CIR_MODE, 0);   /* Ensure peripheral mode (OPA_L overlaps CIR) */
+    fpu_enter_periph_mode();   /* OPA_L overlaps CIR codes */
     fpu_wr(OFF_MOVE_CFG, MOVE_CFG_FMOVECR(0));   /* dst_idx=0 */
     fpu_wr(OFF_OPA_L, rom_offset & 0x7Fu);        /* constant code */
     fpu_wr(OFF_OPSEL, OPSEL(FPOP_MOVE));           /* trigger MOVE */
@@ -117,11 +117,21 @@ int fpu_movecr(u8 rom_offset, fp80_t *result)
 /* ------------------------------------------------------------------ */
 /* Control / status registers                                          */
 /* ------------------------------------------------------------------ */
-u32 fpu_read_fpsr(void)        { return fpu_rd(OFF_FPSR); }
-u32 fpu_read_fpcr(void)        { return fpu_rd(OFF_FPCR); }
-void fpu_write_fpcr(u32 val)   { fpu_wr(OFF_FPCR, val); }
-u32 fpu_read_fpiar(void)       { return fpu_rd(OFF_FPIAR); }
-void fpu_write_fpiar(u32 val)  { fpu_wr(OFF_FPIAR, val); }
+/* FPCR/FPSR/FPIAR are peripheral-mode registers.  The legacy map also
+ * decodes FPCR and FPIAR in CIR mode; the datasheet map does not (code 11 is
+ * reserved and code 24 aliases the Operand CIR), so switch to peripheral
+ * mode first: the FPU may have been left in CIR mode by a CIR dialog. */
+#if MC68881_DATASHEET_CIR_MAP
+#define FPU_CTRL_ACCESS() fpu_enter_periph_mode()
+#else
+#define FPU_CTRL_ACCESS() ((void)0)
+#endif
+
+u32 fpu_read_fpsr(void)        { FPU_CTRL_ACCESS(); return fpu_rd(OFF_FPSR); }
+u32 fpu_read_fpcr(void)        { FPU_CTRL_ACCESS(); return fpu_rd(OFF_FPCR); }
+void fpu_write_fpcr(u32 val)   { FPU_CTRL_ACCESS(); fpu_wr(OFF_FPCR, val); }
+u32 fpu_read_fpiar(void)       { FPU_CTRL_ACCESS(); return fpu_rd(OFF_FPIAR); }
+void fpu_write_fpiar(u32 val)  { FPU_CTRL_ACCESS(); fpu_wr(OFF_FPIAR, val); }
 
 /* ------------------------------------------------------------------ */
 /* FP80 comparison with tolerance                                      */

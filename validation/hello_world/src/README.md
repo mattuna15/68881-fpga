@@ -11,8 +11,36 @@ operating modes of the FPU:
 ## Two Operating Modes
 
 The FPGA FPU exposes a single 5-bit address space (32 registers) that serves two
-overlapping purposes. A mode flag (`cir_mode_reg`, address 13, bit 0) selects
-which decode path handles the overlapping addresses:
+overlapping purposes. A mode flag (`cir_mode_reg`) selects which decode path
+handles the overlapping addresses.
+
+### CIR register map (`MC68881_DATASHEET_CIR_MAP`)
+
+The CIR-mode map depends on the FPGA build's `datasheet_cir_map_g` generic, and
+the drivers must be built to match:
+
+| FPGA generic | Software define | CIR-mode map |
+|---|---|---|
+| `datasheet_cir_map_g = false` (default) | `MC68881_DATASHEET_CIR_MAP=0` (default) | Legacy map below |
+| `datasheet_cir_map_g = true` | `-DMC68881_DATASHEET_CIR_MAP=1` | MC68881UM Table 9-1 |
+
+With the datasheet map, CIR code *n* is at byte offset *n*×4: Response $00,
+Control $04, Save $08, Restore $0C, Operation Word $10, Command $14,
+Condition $1C, Operand $20, Register Select $28, Instruction Address $30,
+Operand Address $38.  Data follows MC68881UM 10.1: 16-bit CIRs on D31-D16,
+byte/word operands left-aligned, extended word 0 with sign+exponent in
+bits 31-16.  STATUS is not decoded in CIR mode.  Peripheral mode is the same in
+both maps.
+
+The drivers hide the difference: use `fpu_enter_cir_mode()` /
+`fpu_enter_periph_mode()` to switch modes, `cir_wr16()` / `cir_rd16()` for
+16-bit CIRs, and the `cir_cpgen_*()` dialogs, which keep one operand layout
+(byte/word right-aligned, extended word 0 sign+exponent in bits 15-0) and
+convert it with `cir_item_to_bus()` / `cir_item_from_bus()`.
+
+### Legacy map
+
+With the legacy map, address 13 bit 0 is the mode flag:
 
 ```
 Address   CIR mode (cir_mode=1)     Peripheral mode (cir_mode=0)
@@ -42,12 +70,17 @@ switch modes before using the other interface.
 ### Mode Switching
 
 ```c
-/* Switch to peripheral mode */
-fpu_wr(OFF_CIR_MODE, 0);     // write 0 to address 13
+/* Switch to peripheral mode (works from either mode, either map) */
+fpu_enter_periph_mode();     // legacy: write 0 to address 13
+                             // datasheet: write 1 to 13, then 0 to Response (0)
 
 /* Switch to CIR mode */
-cir_wr(OFF_CIR_RESPONSE, 1); // write 1 to address 13
+fpu_enter_cir_mode();        // write 1 to address 13
 ```
+
+With the datasheet map a write to address 13 in CIR mode is ignored, and
+address 0 is OPSEL in peripheral mode, so do not write `OFF_CIR_MODE` or
+`OFF_CIR_RESPONSE` directly to switch modes.
 
 The FPU defaults to **CIR mode on reset**, matching real MC68881 behaviour. The
 `fpu_probe()` function and `fpu_exec()`/`fpu_exec_unary()` automatically disable
@@ -66,7 +99,7 @@ accelerator over AXI-Lite.
 #include "fpu_periph.h"
 
 // Ensure peripheral mode
-fpu_wr(OFF_CIR_MODE, 0);
+fpu_enter_periph_mode();
 
 // --- Binary operation: FADD 3.7 + 2.4 ---
 
@@ -125,14 +158,14 @@ dialog. The protocol is a stateful exchange:
 #include "cir_periph.h"
 
 // CIR mode is default-on after reset; re-enable if peripheral ops ran
-cir_wr(OFF_CIR_RESPONSE, 1);
+fpu_enter_cir_mode();
 
 // Build command word: mem-to-reg, Long format, dst=FP0, opcode=MOVE
 u16 cmd = CIR_CMD_MEM2REG(CIR_FMT_LONG, /*dst=*/0, FPOP_MOVE);
 
 // Step 1-2: Write Command then OpWord (OpWord write triggers FSM)
-cir_wr(OFF_CIR_COMMAND, (u32)cmd);
-cir_wr(OFF_CIR_OPWORD,  CIR_OPWORD_CPGEN);
+cir_wr16(OFF_CIR_COMMAND, cmd);
+cir_wr16(OFF_CIR_OPWORD,  CIR_OPWORD_CPGEN);
 
 // Step 3: Poll for XFER_TO_CP response (FPU wants operand data)
 u16 resp = cir_poll_response();
@@ -152,9 +185,9 @@ cir_wait_null();
 // Command: mem-to-reg, Long format, dst=FP3, opcode=SQRT
 u16 cmd = CIR_CMD_MEM2REG(CIR_FMT_LONG, /*dst=*/3, FPOP_SQRT);
 
-cir_wr(OFF_CIR_RESPONSE, 1);   // ensure CIR mode
-cir_wr(OFF_CIR_COMMAND, (u32)cmd);
-cir_wr(OFF_CIR_OPWORD,  CIR_OPWORD_CPGEN);
+fpu_enter_cir_mode();          // ensure CIR mode
+cir_wr16(OFF_CIR_COMMAND, cmd);
+cir_wr16(OFF_CIR_OPWORD,  CIR_OPWORD_CPGEN);
 
 u16 resp = cir_poll_response(); // → 0x9604 (AN-947: CPU→FPU, 4 bytes)
 cir_wr(OFF_CIR_OPERAND, 9);    // write source operand
@@ -168,16 +201,15 @@ cir_wait_null();                // FP3 = 3.0
 // Command: reg-to-mem, Extended format, src=FP3
 u16 cmd = CIR_CMD_REG2MEM(CIR_FMT_EXTENDED, /*src=*/3, FPOP_MOVE);
 
-cir_wr(OFF_CIR_RESPONSE, 1);
-cir_wr(OFF_CIR_COMMAND, (u32)cmd);
-cir_wr(OFF_CIR_OPWORD,  CIR_OPWORD_CPGEN);
+fpu_enter_cir_mode();
+cir_wr16(OFF_CIR_COMMAND, cmd);
+cir_wr16(OFF_CIR_OPWORD,  CIR_OPWORD_CPGEN);
 
 u16 resp = cir_poll_response(); // → 0xB20C (AN-947: FPU→CPU, 12 bytes)
 
 u32 words[3];
-words[0] = cir_rd(OFF_CIR_OPERAND);  // sign + exponent
-words[1] = cir_rd(OFF_CIR_OPERAND);  // significand high
-words[2] = cir_rd(OFF_CIR_OPERAND);  // significand low
+for (int i = 0; i < 3; i++)          // word 0: sign + exponent; 1-2: significand
+    words[i] = cir_item_from_bus(CIR_FMT_EXTENDED, i, cir_rd(OFF_CIR_OPERAND));
 // words = {0x4000, 0xC0000000, 0x00000000} = 3.0
 
 cir_wait_null();
@@ -234,7 +266,7 @@ to emulation overhead: each CIR register access traverses Musashi → emu_memory
 | **Triggering** | OPSEL write starts immediately | OpWord write triggers FSM dialog |
 | **Completion** | Poll STATUS bit 0 | Poll CIR Response for Null |
 | **Complexity** | Simple | Stateful protocol |
-| **Mode switch** | `fpu_wr(OFF_CIR_MODE, 0)` | `cir_wr(OFF_CIR_RESPONSE, 1)` |
+| **Mode switch** | `fpu_enter_periph_mode()` | `fpu_enter_cir_mode()` |
 
 ## Architecture
 

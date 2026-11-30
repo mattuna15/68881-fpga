@@ -1,7 +1,8 @@
 # Plan: remap the CIR register file to the MC68881 datasheet map
 
 Status: Steps 1-5 implemented behind `datasheet_cir_map_g` (default false, 2026-11-27);
-Step 6 done with option (a) (2026-11-27); Step 7 done (2026-11-27); Step 8 open.  Follow-up to issues #72 / #74 and
+Step 6 done with option (a) (2026-11-27); Step 7 done (2026-11-27); Step 8a (software)
+done 2026-11-29, hardware test pending; Step 8b open.  Follow-up to issues #72 / #74 and
 `DEF-BUS-001` in `docs/archive/fpu-progress-checklist.md`.  Coverage:
 `tb/tb_mc68881_cir_datasheet_map.vhd` (core), `tb/tb_mc68881_wrapper_datasheet.vhd` (wrappers).
 
@@ -103,6 +104,29 @@ Implementation notes (Step 7):
   `tb_mc68881_cir_datasheet_map` DS15 covers a peripheral FADD through OPSEL with the
   generic on.
 
+Implementation notes (Step 8a):
+- `fpu_periph.h` selects the map with `MC68881_DATASHEET_CIR_MAP` and provides the mode
+  switches.  `fpu_enter_cir_mode()` writes 1 to code 13: from peripheral mode that is the
+  mode register in both maps, and in datasheet CIR mode code 13 is the undecoded odd half
+  of Instruction Address on the 32-bit port.  `fpu_enter_periph_mode()` with the datasheet
+  map writes 1 to code 13 and then 0 to the Response CIR, because code 0 is OPSEL in
+  peripheral mode.  The legacy single write of 0 to code 13 does not leave datasheet CIR mode.
+- `cir_periph.h` holds both offset sets, `cir_wr16`/`cir_rd16` for 16-bit CIRs, and
+  `cir_item_to_bus`/`cir_item_from_bus` for byte/word/extended Operand transfers.  The
+  dialog API keeps the legacy operand layout, so callers do not change.
+- Changed callers: FSAVE/FRESTORE in both `fline_handler.c` files, the hello_world guest
+  bridge (`emu_memory.c`), and `tests/cir_dialog.c`.  The bridge enters CIR mode before a
+  guest Response read with the datasheet map, because offset 0 is OPSEL in peripheral mode.
+- FPCR/FPSR/FPIAR accessors (`fpu_periph.c`) enter peripheral mode first with the datasheet
+  map, because code 11 is reserved and code 24 aliases the Operand CIR in CIR mode; a guest
+  CIR access can leave the FPU in CIR mode before an `FMOVE` to FPCR.  The legacy build is
+  unchanged.
+- `toolchain/examples/cirtest.c` runs as a guest through the bridge and is map-independent.
+- `tb_mc68881_wrapper_datasheet` W6 replays the driver mode switches from both modes, a
+  peripheral FADD, and a dialog with `fpu_enter_cir_mode()` before the Operand write.
+- Not tested on hardware: needs a bitstream with the generic on and a build with
+  `-DMC68881_DATASHEET_CIR_MAP=1`.
+
 ## Other datasheet deviations to fix in the same effort
 
 Step 7 fixes all four with the generic on; they remain with it off.
@@ -151,7 +175,14 @@ peripheral mode (`cir_mode_reg = '0'`) and is not decoded at all in CIR mode.
    aperture using `wstrb` for 16-bit/byte accesses.  (a) is the lower-risk first step.
 7. Data placement (separate PR): high-aligned 16-bit CIRs, extended word 0, and D31-D16 /
    D15-D0 steering for the 16-bit port, with matching changes in the software above.
-8. Set the generic default to true, migrate `validation/` software, then remove the generic.
+8. Set the generic default to true and migrate `validation/` software.  Split (2026-11-29):
+   - 8a: `validation/` drivers support both maps behind `MC68881_DATASHEET_CIR_MAP`
+     (default 0, matching the generic's default), tested on the board with the generic on.
+   - 8b: flip the core and wrapper defaults (and the software define) to true; testbenches
+     written against the legacy CIR map pin `datasheet_cir_map_g => false`.
+   - The generic is kept as an opt-out instead of being removed (decision 2026-11-29):
+     removing it means rewriting about 11k lines of legacy-map testbench for no hardware
+     gain.
 
 ## Tests
 
